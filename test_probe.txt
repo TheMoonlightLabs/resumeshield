@@ -1,0 +1,2 @@
+// ResumeShield — ATS/Resume Hidden-Text, Zero-Width & Prompt-Injection Scanner
+// Cloudflare Worker (ES Module) — Zero external dependencies, ReDoS-safe, strict 100KB cap.
