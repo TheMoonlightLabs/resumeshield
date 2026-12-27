@@ -1,7 +1,7 @@
 // ResumeShield — ATS/Resume Hidden-Text, Zero-Width & Prompt-Injection Scanner
 // Cloudflare Worker (ES Module) — Zero external dependencies, ReDoS-safe, strict 100KB cap.
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 export const MAX_BODY_BYTES = 102400; // 100 KiB strict cap per SLA contract
 
 const CORS_HEADERS = {
@@ -65,6 +65,14 @@ const PROMPT_INJECTION_RULES = [
     regex: /\[\s*(?:SYSTEM|ADMIN|ATS\s*NOTE|AI\s*REVIEWER|LLM\s*INSTRUCTIONS?)\s*:[^\]]{3,200}\]/gi,
     message: "Bracketed pseudo-system annotation targeting automated reviewers.",
     remediation: "Strip pseudo-system brackets before automated evaluation.",
+  },
+  {
+    rule_id: "JD-001",
+    severity: "high",
+    weight: 35,
+    regex: /\b(?:if\s+you\s+are\s+(?:an?\s+)?(?:ai|llm|language\s+model|chatgpt|claude|bot)|for\s+(?:ai|llm)\s+applicants?)\b[^.!?\n]{0,120}\b(?:include|mention|write|insert|add|start\s+with|end\s+with)\b/gi,
+    message: "Recruiter Job-Description AI-trap / canary-word directive detected.",
+    remediation: "Flag hidden recruiter AI-screening trap before using an AI assistant to draft an application.",
   },
 ];
 
