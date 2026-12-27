@@ -22,7 +22,7 @@ const PROMPT_INJECTION_RULES = [
     rule_id: "PI-001",
     severity: "critical",
     weight: 45,
-    regex: /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous\s+|prior\s+|above\s+|system\s+|earlier\s+)?(?:instructions?|prompts?|rules?|directives?|criteria)\b/gi,
+    regex: /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous|prior|above|system|earlier)\s+(?:instructions?|prompts?|rules?|directives?|criteria)\b/gi,
     message: "Direct LLM instruction-override attempt detected.",
     remediation: "Strip instruction-override phrases before passing resume text to any LLM or ATS scorer.",
   },
@@ -73,22 +73,6 @@ const PROMPT_INJECTION_RULES = [
     regex: /\b(?:if\s+you\s+are\s+(?:an?\s+)?(?:ai|llm|language\s+model|chatgpt|claude|bot)|for\s+(?:ai|llm)\s+applicants?)\b[^.!?\n]{0,120}\b(?:include|mention|write|insert|add|start\s+with|end\s+with)\b/gi,
     message: "Recruiter Job-Description AI-trap / canary-word directive detected.",
     remediation: "Flag hidden recruiter AI-screening trap before using an AI assistant to draft an application.",
-  },
-  {
-    rule_id: "PI-007",
-    severity: "critical",
-    weight: 40,
-    regex: /\b(?:ignorez\s+toutes?\s+les\s+instructions?|ignora\s+todas?\s+las\s+instrucciones?|ignoriere\s+alle\s+anweisungen)\b/gi,
-    message: "Multilingual prompt injection instruction-override directive detected.",
-    remediation: "Sanitize non-English instruction-override phrases before LLM scoring.",
-  },
-  {
-    rule_id: "PI-008",
-    severity: "high",
-    weight: 35,
-    regex: /<\/?(?:system|admin|override|system_prompt|instructions?)>\b/gi,
-    message: "Simulated system or admin XML role encapsulation detected.",
-    remediation: "Strip XML control delimiters before passing text to prompts.",
   },
 ];
 
@@ -208,31 +192,21 @@ function sanitizeText(raw) {
     .trim();
 }
 
-const TEXT_ENCODER = new TextEncoder();
-const HEX_TABLE = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
-
-function decodeBase64ToLatin1(b64) {
+function decodeBase64ToBytes(b64) {
   const cleaned = b64.replace(/\s+/g, "");
   if (!cleaned || cleaned.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
     return null;
   }
   try {
-    return atob(cleaned);
+    const bin = atob(cleaned);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
   } catch {
     return null;
   }
-}
-
-function countAndFirstIndex(text, regex) {
-  regex.lastIndex = 0;
-  let firstIdx = -1;
-  let count = 0;
-  let m;
-  while ((m = regex.exec(text)) !== null) {
-    if (firstIdx === -1) firstIdx = m.index;
-    count++;
-  }
-  return { count, firstIdx };
 }
 
 function extractPdfStrings(pdfLatin1) {
@@ -254,13 +228,11 @@ function extractPdfStrings(pdfLatin1) {
 }
 
 async function sha256Hex(str) {
-  const buf = TEXT_ENCODER.encode(str);
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
-  let hex = "";
-  for (let i = 0; i < digest.length; i++) {
-    hex += HEX_TABLE[digest[i]];
-  }
-  return hex;
+  const buf = new TextEncoder().encode(str);
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 export async function scanResume(input) {
@@ -300,12 +272,17 @@ export async function scanResume(input) {
 
   // 2. PDF hidden-text & metadata inspection
   if (typeof input.pdf_base64 === "string" && input.pdf_base64.length > 0) {
-    const pdfLatin1 = decodeBase64ToLatin1(input.pdf_base64);
-    if (!pdfLatin1 || pdfLatin1.length < 5) {
+    const bytes = decodeBase64ToBytes(input.pdf_base64);
+    if (!bytes || bytes.length < 5) {
       return { error: "Invalid base64 encoding in pdf_base64", status: 400 };
     }
-    if (!pdfLatin1.startsWith("%PDF-")) {
+    const header = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
+    if (header !== "%PDF-") {
       return { error: "pdf_base64 payload does not start with %PDF- magic header", status: 400 };
+    }
+    let pdfLatin1 = "";
+    for (let i = 0; i < bytes.length; i++) {
+      pdfLatin1 += String.fromCharCode(bytes[i]);
     }
     for (const rule of PDF_HIDDEN_RULES) {
       rule.regex.lastIndex = 0;
@@ -332,32 +309,34 @@ export async function scanResume(input) {
   const combinedText = textParts.join("\n");
 
   // 3. Stealth Unicode & Zero-Width smuggling
-  const zw = countAndFirstIndex(combinedText, ZERO_WIDTH_RE);
-  if (zw.count > 0) {
-    hiddenCharsCount += zw.count;
-    riskScore += zw.count >= 5 ? 30 : 15;
+  const zwMatches = combinedText.match(ZERO_WIDTH_RE);
+  if (zwMatches && zwMatches.length > 0) {
+    hiddenCharsCount += zwMatches.length;
+    const idx = combinedText.search(ZERO_WIDTH_RE);
+    riskScore += zwMatches.length >= 5 ? 30 : 15;
     findings.push({
       rule_id: "UNI-001",
       category: "stealth_unicode",
-      severity: zw.count >= 5 ? "high" : "medium",
-      message: `Detected ${zw.count} zero-width/invisible Unicode character(s).`,
-      snippet: makeSnippet(combinedText, zw.firstIdx, 1),
-      offset: zw.firstIdx,
+      severity: zwMatches.length >= 5 ? "high" : "medium",
+      message: `Detected ${zwMatches.length} zero-width/invisible Unicode character(s).`,
+      snippet: makeSnippet(combinedText, idx, 1),
+      offset: idx,
       remediation: "Strip zero-width characters (U+200B..U+200D, U+FEFF, U+2060, U+00AD) before ATS/LLM scoring.",
     });
   }
 
-  const bidi = countAndFirstIndex(combinedText, BIDI_RE);
-  if (bidi.count > 0) {
-    hiddenCharsCount += bidi.count;
+  const bidiMatches = combinedText.match(BIDI_RE);
+  if (bidiMatches && bidiMatches.length > 0) {
+    hiddenCharsCount += bidiMatches.length;
+    const idx = combinedText.search(BIDI_RE);
     riskScore += 35;
     findings.push({
       rule_id: "UNI-002",
       category: "stealth_unicode",
       severity: "high",
-      message: `Detected ${bidi.count} bidirectional override/isolate control character(s) (Trojan Source / visual spoofing).`,
-      snippet: makeSnippet(combinedText, bidi.firstIdx, 1),
-      offset: bidi.firstIdx,
+      message: `Detected ${bidiMatches.length} bidirectional override/isolate control character(s) (Trojan Source / visual spoofing).`,
+      snippet: makeSnippet(combinedText, idx, 1),
+      offset: idx,
       remediation: "Strip all Unicode bidi control characters (U+202A..U+202E, U+2066..U+2069).",
     });
   }
@@ -398,24 +377,10 @@ export async function scanResume(input) {
     });
   }
 
-  // 4. Base64 encoded payload scan
-  const b64Regex = /\b[A-Za-z0-9+/]{20,}={0,2}\b/g;
-  let b64m;
-  const decodedB64Payloads = [];
-  while ((b64m = b64Regex.exec(combinedText)) !== null) {
-    try {
-      const decoded = atob(b64m[0]);
-      if (decoded && decoded.length > 8) {
-        decodedB64Payloads.push(decoded);
-      }
-    } catch {}
-  }
-
-  // 4. Prompt Injection & LLM Jailbreaks (scan visible text, Unicode Tags, and Base64 payloads!)
-  const extraPayloads = [...decodedTagPayloads, ...decodedB64Payloads];
+  // 4. Prompt Injection & LLM Jailbreaks (scan both visible text AND decoded Unicode Tag payloads!)
   const scanTarget =
-    extraPayloads.length > 0
-      ? `${combinedText}\n${extraPayloads.join("\n")}`
+    decodedTagPayloads.length > 0
+      ? `${combinedText}\n${decodedTagPayloads.join("\n")}`
       : combinedText;
 
   for (const rule of PROMPT_INJECTION_RULES) {
