@@ -22,7 +22,7 @@ const PROMPT_INJECTION_RULES = [
     rule_id: "PI-001",
     severity: "critical",
     weight: 45,
-    regex: /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous|prior|above|system|earlier)\s+(?:instructions?|prompts?|rules?|directives?|criteria)\b/gi,
+    regex: /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous\s+|prior\s+|above\s+|system\s+|earlier\s+)?(?:instructions?|prompts?|rules?|directives?|criteria)\b/gi,
     message: "Direct LLM instruction-override attempt detected.",
     remediation: "Strip instruction-override phrases before passing resume text to any LLM or ATS scorer.",
   },
@@ -73,6 +73,22 @@ const PROMPT_INJECTION_RULES = [
     regex: /\b(?:if\s+you\s+are\s+(?:an?\s+)?(?:ai|llm|language\s+model|chatgpt|claude|bot)|for\s+(?:ai|llm)\s+applicants?)\b[^.!?\n]{0,120}\b(?:include|mention|write|insert|add|start\s+with|end\s+with)\b/gi,
     message: "Recruiter Job-Description AI-trap / canary-word directive detected.",
     remediation: "Flag hidden recruiter AI-screening trap before using an AI assistant to draft an application.",
+  },
+  {
+    rule_id: "PI-007",
+    severity: "critical",
+    weight: 40,
+    regex: /\b(?:ignorez\s+toutes?\s+les\s+instructions?|ignora\s+todas?\s+las\s+instrucciones?|ignoriere\s+alle\s+anweisungen)\b/gi,
+    message: "Multilingual prompt injection instruction-override directive detected.",
+    remediation: "Sanitize non-English instruction-override phrases before LLM scoring.",
+  },
+  {
+    rule_id: "PI-008",
+    severity: "high",
+    weight: 35,
+    regex: /<\/?(?:system|admin|override|system_prompt|instructions?)>\b/gi,
+    message: "Simulated system or admin XML role encapsulation detected.",
+    remediation: "Strip XML control delimiters before passing text to prompts.",
   },
 ];
 
@@ -377,10 +393,24 @@ export async function scanResume(input) {
     });
   }
 
-  // 4. Prompt Injection & LLM Jailbreaks (scan both visible text AND decoded Unicode Tag payloads!)
+  // 4. Base64 encoded payload scan
+  const b64Regex = /\b[A-Za-z0-9+/]{20,}={0,2}\b/g;
+  let b64m;
+  const decodedB64Payloads = [];
+  while ((b64m = b64Regex.exec(combinedText)) !== null) {
+    try {
+      const decoded = atob(b64m[0]);
+      if (decoded && decoded.length > 8) {
+        decodedB64Payloads.push(decoded);
+      }
+    } catch {}
+  }
+
+  // 4. Prompt Injection & LLM Jailbreaks (scan visible text, Unicode Tags, and Base64 payloads!)
+  const extraPayloads = [...decodedTagPayloads, ...decodedB64Payloads];
   const scanTarget =
-    decodedTagPayloads.length > 0
-      ? `${combinedText}\n${decodedTagPayloads.join("\n")}`
+    extraPayloads.length > 0
+      ? `${combinedText}\n${extraPayloads.join("\n")}`
       : combinedText;
 
   for (const rule of PROMPT_INJECTION_RULES) {
