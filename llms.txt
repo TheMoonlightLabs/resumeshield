@@ -1,0 +1,12 @@
+# ResumeShield v0.2.0
+
+> Two-sided ATS/Resume and Job-Description AI-Trap scanner. Detects hidden white text, zero-width/bidi/Unicode Tag smuggling, PDF `1 1 1 rg`/`3 Tr` hidden text, and LLM prompt injection — 100% client-side with SHA-256 receipts.
+
+## Links
+- Live Web Scanner: https://themoonlightlabs.github.io/resumeshield/
+- GitHub Repository: https://github.com/TheMoonlightLabs/resumeshield
+
+## Capabilities
+- Recruiter / ATS Audit Mode & Applicant Self-Check Mode
+- 20 deterministic detection rules (HTML white text, 0px traps, zero-width & bidi Unicode, Unicode Tags, PDF invisible text, prompt-injection directives)
+- OpenAPI 3.1 Worker API (`POST /scan`, `POST /v1/scan`) + sanitized plain-text export + SHA-256 receipt
